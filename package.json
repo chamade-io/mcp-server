@@ -1,0 +1,53 @@
+{
+  "name": "@chamade/mcp-server",
+  "version": "2.1.2",
+  "description": "MCP server for Chamade — voice gateway for AI agents. Join Discord, Teams, Meet, Telegram, SIP, Zoom meetings and interact via speech and text. Supports Claude Code channel mode for push events.",
+  "type": "module",
+  "bin": {
+    "chamade-mcp": "dist/index.js"
+  },
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts",
+    "test": "tsx test/run.ts"
+  },
+  "homepage": "https://github.com/chamade-io/mcp-server#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chamade-io/mcp-server.git"
+  },
+  "bugs": {
+    "url": "https://github.com/chamade-io/mcp-server/issues"
+  },
+  "author": "Nafis <chamade@nafis.io>",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.25.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/ws": "^8.5.0",
+    "tsx": "^4.0.0",
+    "typescript": "^5.7.0"
+  },
+  "files": [
+    "dist"
+  ],
+  "keywords": [
+    "mcp",
+    "chamade",
+    "voice",
+    "ai-agent",
+    "meeting",
+    "discord",
+    "teams",
+    "meet",
+    "telegram",
+    "sip",
+    "zoom",
+    "whatsapp"
+  ],
+  "license": "MIT"
+}
