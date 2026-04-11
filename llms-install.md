@@ -11,9 +11,10 @@ HTTP endpoint, so stdio-only clients behave identically to HTTP-native ones.
 ## Step 1 — obtain an API key
 
 The user needs a Chamade API key (format `chmd_<random>`). Direct them to
-**https://chamade.io/dashboard/api-keys**. Signup is free and the key is
-issued after connecting at least one voice/chat platform (Discord, Teams,
-Google Meet, Telegram, WhatsApp, SIP, Nextcloud Talk, Zoom, or Slack).
+**https://chamade.io**. Chamade is free during early access — sign up,
+generate an API key from the dashboard, then connect the platforms the
+agent will use (Discord, Teams, Google Meet, Telegram, WhatsApp, SIP,
+Nextcloud Talk, Zoom, or Slack).
 
 Once they have the key, ask them to paste it to you. It starts with `chmd_`.
 
