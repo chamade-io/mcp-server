@@ -105,8 +105,8 @@ With channel mode, transcripts, messages, and incoming calls are pushed to the a
 | `chamade_call_typing` | Send a typing indicator in meeting chat. |
 | `chamade_call_leave` | Hang up and leave the meeting. |
 | `chamade_call_list` | List all active calls. |
-| `chamade_inbox` | Check DM conversations (Discord, Telegram, Teams, WhatsApp, Slack). |
-| `chamade_dm_chat` | Send a DM message by platform. |
+| `chamade_inbox` | Check DM conversations (Discord, Telegram, Teams, WhatsApp, Slack). Shows the WhatsApp 24h window state (`wa=open` / `wa=closed (N pending)`) inline. |
+| `chamade_dm_chat` | Send a DM message by platform. On WhatsApp outside the 24h window, the server returns 202 queued and auto-fires a re-engagement template; queued messages flush automatically when the user replies. |
 | `chamade_dm_typing` | Send a typing indicator in DM by platform. |
 | `chamade_account` | Check account status, plan, credit/quota, and platform readiness. |
 
@@ -156,7 +156,7 @@ Discord / Teams / Meet / ...
 
 The MCP server is a thin client. It calls the Chamade REST API to create/manage calls and poll transcripts. Transcripts are exposed as an MCP resource with a delta-read pattern (only new lines since last read).
 
-In **channel mode** (Claude Code and other clients that support MCP notifications), the server opens WebSocket connections to Chamade and pushes events directly to the agent — no polling loop needed. Transcripts, chat messages, incoming calls, and DMs all arrive as real-time notifications.
+In **channel mode** (Claude Code and other clients that support MCP notifications), the server opens WebSocket connections to Chamade and pushes events directly to the agent — no polling loop needed. Transcripts, chat messages, incoming calls, DMs, and WhatsApp `dm_delivered` flush events all arrive as real-time notifications.
 
 ## Development
 
