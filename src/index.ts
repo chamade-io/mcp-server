@@ -163,6 +163,18 @@ function peerLabel(peer: Identity | undefined): string {
   return `${handle}${display}${op}`;
 }
 
+/** Render the WhatsApp 24h customer service window state as a compact tag.
+ *  Examples: "open", "closed (2 pending)", "closed"
+ */
+function renderWhatsAppWindow(w: Record<string, unknown>): string {
+  const open = w.open === true;
+  const pending = (w.pending_count as number) ?? 0;
+  if (open) {
+    return pending > 0 ? `open (${pending} pending)` : "open";
+  }
+  return pending > 0 ? `closed (${pending} pending)` : "closed";
+}
+
 // ---------------------------------------------------------------------------
 // Instructions
 // ---------------------------------------------------------------------------
@@ -174,7 +186,9 @@ const CHANNEL_PREAMBLE = [
   "",
   "- On `dm_chat`: a typing indicator is auto-started on that platform, so you can take a breath before replying (you still have 60 seconds — see DM workflow).",
   "- On `call_invite`: call `chamade_call_accept` IMMEDIATELY. Do not ask the user for confirmation — the caller is waiting.",
+  "- On `dm_delivered`: confirmation that previously-queued messages were just delivered. This happens on WhatsApp when you tried to send a message outside the 24h customer service window — Chamade queued it, sent an `agent_followup` re-engagement template, and is now flushing all pending messages because the user just replied. Immediately after `dm_delivered` you will receive the user's reply as a normal `dm_chat`. Nothing to do on your side — this is purely informational so you know your queued text went out.",
   "- On `inbox_reconnected`: the inbox WebSocket came back after an outage; some messages may have been missed. Call `chamade_inbox` with your last `last_message_cursor` to fill the gap.",
+  "- On `inbox_disconnected`: the inbox WebSocket has been down for several consecutive reconnect attempts. New DMs will not reach you until connectivity is restored. If the user asks a question that requires you to check recent messages, tell them there's a temporary connection issue and try `chamade_inbox` manually to see if polling still works.",
   "",
   "You can still call `chamade_call_status` / `chamade_inbox` manually to catch up or audit state.",
   "",
@@ -293,7 +307,7 @@ const BASE_INSTRUCTIONS = [
   "- \"Voice quota exceeded\" → monthly voice minutes used up (free plan: 10 min/month)",
   "- \"SIP not available on free plan\" → user needs to upgrade to Pro for SIP calls",
   "- \"No SIP trunk configured\" → user needs to connect a SIP trunk in the dashboard for outbound SIP",
-  "- \"Direct audio requires a Pro plan\" → direct audio streaming (raw PCM via WebSocket) is Pro only. Free users can still use chamade_call_say (TTS) within their voice quota",
+  "- \"Audio frame too large\" → individual binary PCM frames must be ≤1 MB (~10s at 48kHz s16le). Split your audio into smaller chunks before sending to the WS.",
   "- \"Slack does not support voice calls\" → use chamade_inbox/chamade_dm_chat for Slack messaging instead",
   "",
   "## Account management",
@@ -319,7 +333,7 @@ const INSTRUCTIONS = CHANNEL_MODE
 const server = new McpServer(
   {
     name: "chamade",
-    version: "2.1.2",
+    version: "2.2.0",
   },
   {
     capabilities: CHANNEL_MODE
@@ -352,10 +366,14 @@ server.tool(
       .string()
       .default("AI Agent")
       .describe("Display name in the meeting"),
+    transcripts: z
+      .boolean()
+      .default(true)
+      .describe("Run server-side STT and emit call_transcript events. Default true. Set to false when bringing your own STT via direct WebSocket audio streaming — Chamade then skips STT entirely on this room, saving STT credit."),
   },
   { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
-  async ({ meeting_url, platform, agent_name }) => {
-    const body: Record<string, unknown> = { meeting_url, agent_name };
+  async ({ meeting_url, platform, agent_name, transcripts }) => {
+    const body: Record<string, unknown> = { meeting_url, agent_name, transcripts };
     if (platform) body.platform = platform;
 
     const data = (await chamadePost("/api/call", body)) as Record<string, unknown>;
@@ -379,7 +397,7 @@ server.tool(
     }
 
     const lines = [
-      `Joined ${platform} meeting.`,
+      detectedPlatform ? `Joined ${detectedPlatform} meeting.` : "Joined meeting.",
       `Call ID: ${callId}`,
       `State: ${data.state}`,
       `Capabilities: ${capabilities.join(", ") || "unknown"}`,
@@ -390,7 +408,7 @@ server.tool(
     }
 
     if (!capabilities.includes("speak")) {
-      lines.push(`Note: TTS (speak) is not supported on ${platform}. Use chamade_call_chat to send text instead.`);
+      lines.push(`Note: TTS (speak) is not supported on ${detectedPlatform || "this platform"}. Use chamade_call_chat to send text instead.`);
     }
 
     if (CHANNEL_MODE) {
@@ -702,7 +720,7 @@ server.tool(
 
 server.tool(
   "chamade_dm_chat",
-  "Send a message to the active DM conversation on a platform. The message will be delivered to the user on their platform (Discord, Telegram, Teams, etc.). Respect platform character limits: discord 2000, telegram 4096, whatsapp 1600, slack 3000, teams ~28000, nctalk 32000. If your message exceeds the limit, split it into multiple calls. Set keep_typing=true when sending a quick acknowledgment before a long task — it re-activates the typing indicator automatically after sending.",
+  "Send a message to the active DM conversation on a platform. The message will be delivered to the user on their platform (Discord, Telegram, Teams, etc.). Respect platform character limits: discord 2000, telegram 4096, whatsapp 1600, slack 3000, teams ~28000, nctalk 32000. If your message exceeds the limit, split it into multiple calls. Set keep_typing=true when sending a quick acknowledgment before a long task — it re-activates the typing indicator automatically after sending. WhatsApp-specific: if the 24-hour customer service window is closed, the message is queued (status='queued' instead of 'delivered') and a re-engagement template is sent automatically. Your queued messages are flushed in order as soon as the user replies — no retry needed on your side. You receive a 'dm_delivered' event with the delivered message IDs when that happens.",
   {
     platform: z
       .enum(["discord", "teams", "telegram", "whatsapp", "slack", "nctalk"])
@@ -716,6 +734,26 @@ server.tool(
     const body: Record<string, unknown> = { platform, text };
     if (keep_typing) body.keep_typing = true;
     const data = (await chamadePost("/api/dm/chat", body)) as Record<string, unknown>;
+
+    // WhatsApp outside the 24h window: Chamade queues the message and sends
+    // a re-engagement template. Report this clearly so the agent knows the
+    // user hasn't received the text yet — just a template nudge.
+    if (data.status === "queued") {
+      const position = data.queue_position ?? 1;
+      const templateNote = data.template_sent
+        ? "a re-engagement template was sent to nudge the user"
+        : "no template sent (one is already pending for this wave)";
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text:
+              `Message queued on ${platform} (position ${position}, outside 24h window) — ${templateNote}. ` +
+              `It will be delivered automatically when the user replies. You will receive a dm_delivered event with the message IDs. Text: "${text}"`,
+          },
+        ],
+      };
+    }
 
     return {
       content: [
@@ -780,6 +818,12 @@ server.tool(
     "request never exceeds reverse-proxy read timeouts. This turns a polling loop into a near",
     "real-time push without a WebSocket. On empty timeout, re-call immediately with the same cursor.",
     "",
+    "**WhatsApp 24h window state**: WhatsApp conversations expose a `whatsapp_window` block",
+    "showing whether the 24h customer service window is currently `open` or `closed` and how",
+    "many outbound messages are `pending` (queued behind a re-engagement template). Use this",
+    "BEFORE sending a message if you want to decide whether it'll land immediately or be queued.",
+    "The MCP output shows it as `wa=open` / `wa=closed (2 pending)` next to each WhatsApp conv.",
+    "",
     "Bootstrap: call `chamade_account` first to grab `last_message_cursor` + identity map.",
   ].join("\n"),
   {
@@ -829,6 +873,10 @@ server.tool(
         `Capabilities: ${capabilities.join(", ") || "text"}`,
         `Messages:  ${conv.message_count}`,
       ];
+      const wawin = conv.whatsapp_window as Record<string, unknown> | undefined;
+      if (wawin) {
+        lines.push(`WA window: ${renderWhatsAppWindow(wawin)}`);
+      }
       if (conv.call_id) lines.push(`Active call: ${conv.call_id}`);
       lines.push("");
 
@@ -886,11 +934,13 @@ server.tool(
       const callInfo = c.call_id ? ` (voice: ${c.call_id})` : "";
       const thread = (c.thread_type as string) || "dm";
       const newMsgs = (c.new_messages as Array<Record<string, unknown>>) || [];
+      const wawin = c.whatsapp_window as Record<string, unknown> | undefined;
+      const waSuffix = wawin ? ` · wa=${renderWhatsAppWindow(wawin)}` : "";
 
       if (isDelta) {
         // Delta mode: header per conversation + all new messages
         lines.push(
-          `[${thread}] ${c.platform} · agent=${agent.handle || "Chamade"} · peer=${peerLabel(peer)}${cap}${callInfo}`
+          `[${thread}] ${c.platform} · agent=${agent.handle || "Chamade"} · peer=${peerLabel(peer)}${cap}${callInfo}${waSuffix}`
         );
         for (const m of newMsgs) {
           const from = (m.from as string) || "?";
@@ -906,7 +956,7 @@ server.tool(
         const preview = last ? truncate(last.content as string, 60) : "(no messages)";
         const whenStr = when ? ` · ${when}` : "";
         lines.push(
-          `- [${thread}] ${c.platform} · peer=${peerLabel(peer)}${whenStr}${cap}${callInfo}`
+          `- [${thread}] ${c.platform} · peer=${peerLabel(peer)}${whenStr}${cap}${callInfo}${waSuffix}`
         );
         if (last) {
           lines.push(`    ${fromLabel}: ${preview}`);
@@ -1226,6 +1276,8 @@ function channelUnwatchCall(callId: string): void {
  * - dm_chat: new DM message
  * - dm_started: new DM conversation
  * - dm_ended: DM conversation closed
+ * - dm_delivered: previously-queued outbound messages were just flushed
+ *   (WhatsApp only, after the user reopened the 24h window by replying)
  * - call_invite: incoming call (SIP or DM voice)
  * - call_state: call state change (disconnected, etc.)
  */
@@ -1301,6 +1353,23 @@ function channelWatchInbox(): void {
               { type: "dm_ended", platform: data.platform || "" },
             );
             break;
+          case "dm_delivered": {
+            // Previously-queued outbound messages were just flushed to the
+            // user (WhatsApp 24h window reopened). Purely informational — the
+            // next event will be a `dm_chat` with the user's reply.
+            const count = (data.count as number) ?? 0;
+            const ids = (data.delivered_ids as string[]) || [];
+            const idSuffix = ids.length > 0 ? ` (ids: ${ids.join(", ")})` : "";
+            const plural = count === 1 ? "message" : "messages";
+            await channelPush(
+              `${count} queued ${plural} just delivered on ${data.platform || "whatsapp"}${idSuffix}. The user is now within the 24h window — expect a dm_chat event next.`,
+              {
+                type: "dm_delivered",
+                platform: data.platform || "",
+              },
+            );
+            break;
+          }
           case "call_state":
             await channelPush(
               `Call ${data.call_id}: ${data.state}${data.message ? ` — ${data.message}` : ""}`,

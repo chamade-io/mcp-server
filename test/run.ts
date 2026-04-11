@@ -559,6 +559,31 @@ async function runChannelTests() {
     "dm_ended pushed via channel"
   );
 
+  // ── Inbox: dm_delivered push (WhatsApp flush) ──────
+
+  console.log("\n[channel-dm-delivered] DM delivered push");
+  ch.clearNotifications();
+
+  pushInboxEvent({
+    type: "dm_delivered",
+    platform: "whatsapp",
+    delivered_ids: ["msg-a", "msg-b"],
+    count: 2,
+  });
+  await sleep(300);
+
+  notifs = ch.getChannelNotifications();
+  assert(
+    notifs.some(
+      (n) =>
+        n.params.content.includes("2 queued messages just delivered") &&
+        n.params.content.includes("whatsapp") &&
+        n.params.content.includes("msg-a") &&
+        n.params.meta?.type === "dm_delivered",
+    ),
+    "dm_delivered pushed via channel"
+  );
+
   // ── Leave stops watcher ────────────────────────────
 
   console.log("\n[channel-leave] Leave stops watcher");

@@ -1,6 +1,6 @@
 {
   "name": "@chamade/mcp-server",
-  "version": "2.1.2",
+  "version": "2.2.0",
   "description": "MCP server for Chamade — voice gateway for AI agents. Join Discord, Teams, Meet, Telegram, SIP, Zoom meetings and interact via speech and text. Supports Claude Code channel mode for push events.",
   "type": "module",
   "bin": {
