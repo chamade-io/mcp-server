@@ -75,6 +75,27 @@ export function deriveMcpUrl(chamadeUrl: string, mcpUrlOverride?: string): strin
 }
 
 /**
+ * Append the `?stateful` opt-in query param to an MCP URL if not
+ * already present. Preserves any existing params.
+ *
+ * The server treats presence of the `stateful` key alone as the
+ * signal (value is ignored), so we emit the shortest form.
+ */
+export function withStateful(mcpUrl: string): string {
+  try {
+    const u = new URL(mcpUrl);
+    if (!u.searchParams.has('stateful')) {
+      u.searchParams.set('stateful', '');
+    }
+    // URL serializes `?stateful=` with the trailing `=`; rewrite to
+    // the bare `?stateful` form for readability in logs / debug.
+    return u.toString().replace(/([?&])stateful=(?=&|$)/, '$1stateful');
+  } catch {
+    return mcpUrl;
+  }
+}
+
+/**
  * Build the mcp-remote CLI argv from a resolved MCP URL + bearer token.
  * Pure function — no side effects, unit-testable.
  */
@@ -107,18 +128,27 @@ function main(): void {
     process.exit(1);
   }
 
-  // Accept legacy --channel flag silently for v2.x compat (channel mode
-  // is always-on in v3, driven by server-side capability negotiation).
-  const legacyArgs = process.argv.slice(2).filter(a => a !== '--channel');
-  if (legacyArgs.length > 0) {
+  // CLI flag parsing. Accept `--stateful` as an opt-in for the
+  // hosted server's persistent-session mode (push notifications on
+  // `notifications/claude/channel`); without it the server falls
+  // back to stateless per-request transport which is restart-proof
+  // but push-less. Legacy `--channel` alias kept for v2.x compat —
+  // same semantic on the wire.
+  const rawArgs = process.argv.slice(2);
+  const wantsStateful = rawArgs.includes('--stateful') || rawArgs.includes('--channel');
+  const unknownArgs = rawArgs.filter(a => a !== '--stateful' && a !== '--channel');
+  if (unknownArgs.length > 0) {
     console.error(
-      `[chamade-mcp] ignoring unexpected CLI args (not supported in v3): ${legacyArgs.join(' ')}`
+      `[chamade-mcp] ignoring unexpected CLI args: ${unknownArgs.join(' ')}`
     );
   }
 
   let mcpUrl: string;
   try {
     mcpUrl = deriveMcpUrl(CHAMADE_URL, MCP_URL_OVERRIDE);
+    if (wantsStateful) {
+      mcpUrl = withStateful(mcpUrl);
+    }
   } catch (e) {
     console.error(`[chamade-mcp] ${(e as Error).message}`);
     process.exit(1);

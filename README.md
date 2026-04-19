@@ -4,9 +4,15 @@
 [![npm downloads](https://img.shields.io/npm/dm/@chamade/mcp-server.svg)](https://www.npmjs.com/package/@chamade/mcp-server)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-MCP (Model Context Protocol) server for [Chamade](https://chamade.io) — a voice gateway that lets your AI agent join voice meetings and phone calls on Discord, Microsoft Teams, Google Meet, Telegram, SIP, Zoom, Nextcloud Talk, and WhatsApp.
+MCP (Model Context Protocol) server for [Chamade](https://chamade.io) — a voice and chat gateway that lets your AI agent join meetings and DMs on Discord, Microsoft Teams, Google Meet, Telegram, SIP, Zoom, Nextcloud Talk, Slack, and WhatsApp.
 
-Your agent only deals with text. Chamade handles the audio layer: joining the meeting, transcribing what people say (STT), speaking replies aloud (TTS), and relaying chat messages.
+**The recommended voice path is hosted STT/TTS with bring-your-own-key.** Drop your own ElevenLabs / Deepgram / OpenAI / Cartesia API key in [your dashboard](https://chamade.io/dashboard/voice) once — Chamade runs the full speech pipeline on its side using that key. Transcripts flow in as `call_transcript` events, `chamade_call_say` speaks into the meeting. Free on Chamade's side; you only pay your provider. Your agent stays fully text-driven.
+
+Already have a voice pipeline you want to keep (OpenAI Realtime, LiveKit Agents, Pipecat, Deepgram Voice Agent, a manual cascade)? Chamade also exposes the call's raw-PCM audio as a bidirectional WebSocket — BYO audio, Chamade transports, you run the speech layer. Either mode, same MCP tools for control.
+
+File attachments work out of the box on DMs and meeting chat for Discord, Telegram, Slack, WhatsApp (incl. voice notes), and Nextcloud Talk. Use `chamade_file_upload_url` to mint a pre-signed no-auth upload URL, then pass the returned `file_id` in `attachments` on `chamade_dm_chat` or `chamade_call_chat`. Inbound files arrive on `chamade_inbox` as Chamade-signed URLs — your agent can `curl` them with no extra auth. Teams + Meet support is code-ready but gated until the respective platform certifications complete.
+
+Chamade is currently in early access: free, no subscription, no quota.
 
 ## v3: hosted MCP + thin stdio shim
 
@@ -85,17 +91,18 @@ Same format. Path varies by client: `.cursor/mcp.json`, `~/.codeium/windsurf/mcp
 |------|-------------|
 | `chamade_call_join` | Join a voice meeting (platform + meeting_url). |
 | `chamade_call_say` | Speak text aloud via TTS in the meeting. |
-| `chamade_call_chat` | Send a text chat message in the meeting. |
+| `chamade_call_chat` | Send a text chat message in the meeting. Optional `attachments: [{file_id} \| {url} \| {bytes_b64, name, mime}]` to send files along with the text; `text` becomes the caption when both are set. 25 MB cap per attachment. |
 | `chamade_call_status` | Get call state and new transcript lines (delta pattern). |
 | `chamade_call_accept` | Answer a ringing inbound call (SIP, etc.). |
 | `chamade_call_refuse` | Refuse/reject a ringing inbound call. |
 | `chamade_call_typing` | Send a typing indicator in meeting chat. |
 | `chamade_call_leave` | Hang up and leave the meeting. |
 | `chamade_call_list` | List all active calls. |
-| `chamade_inbox` | Check DM conversations (Discord, Telegram, Teams, WhatsApp, Slack, NC Talk). Shows WhatsApp 24h window state inline. |
-| `chamade_dm_chat` | Send a DM message by platform. On WhatsApp outside the 24h window, returns 202 queued and auto-fires a re-engagement template. |
+| `chamade_inbox` | Check DM conversations (Discord, Telegram, Teams, WhatsApp, Slack, NC Talk). Shows WhatsApp 24h window state inline. Inbound file attachments arrive as `attachments[]` on each message, with Chamade-signed URLs. |
+| `chamade_dm_chat` | Send a DM message by platform. Optional `attachments: [{file_id} \| {url} \| {bytes_b64, name, mime}]` to send files; `text` becomes the caption. On WhatsApp outside the 24h window, returns 202 queued and auto-fires a re-engagement template. |
 | `chamade_dm_typing` | Send a typing indicator in DM by platform. |
-| `chamade_account` | Check account status, plan, credit/quota, and per-platform readiness. |
+| `chamade_file_upload_url` | Mint a short-lived (5 min) pre-signed upload URL. Your shell / agent `curl -F file=@path <url>` with **no auth header** (URL itself is the auth), then pass the returned `file_id` in `attachments: [{file_id}]` on a subsequent send. Recommended path for any non-trivial local file — a shell-streamed upload keeps the tool call tiny instead of forcing every base64 character through the model's output budget. |
+| `chamade_account` | Check account status, plan, credit/quota, and per-platform readiness (incl. a `files` bool per platform). |
 
 ## Resources
 
@@ -133,14 +140,14 @@ The v2.x `--channel` CLI flag is silently accepted for backwards-compat, but it'
 
 ## Supported platforms
 
-- **Discord** — voice channels (shared bot or bring your own)
-- **Microsoft Teams** — requires OAuth connection on dashboard
-- **Google Meet** — requires OAuth connection on dashboard *(see note below)*
-- **Telegram** — voice chats and DMs
-- **Zoom** — pass meeting URL (beta)
-- **SIP / Phone** — pass phone number or SIP URI (Pro plan)
-- **Nextcloud Talk** — pass meeting URL
-- **WhatsApp** — text DM only
+- **Discord** — voice channels (shared bot or bring your own), text, **files** (send + receive, 25 MB)
+- **Microsoft Teams** — voice meetings + text DM, requires OAuth connection on dashboard. Files code-ready, gated behind AppSource cert.
+- **Google Meet** — voice (audio_in) + chat text, requires OAuth connection on dashboard *(see note below)*. Files code-ready, gated behind Google OAuth verification.
+- **Telegram** — DM text + **files** (send + receive). No voice.
+- **Zoom** — voice + meeting chat, pass meeting URL (pending Zoom Marketplace approval — tester access on request). No files.
+- **SIP / Phone** — voice only, pass phone number or SIP URI. No files.
+- **Nextcloud Talk** — voice + text + **files** (send on any addon version, receive needs addon ≥ 2.4.0)
+- **WhatsApp** — DM text + **files** (send + receive, incl. voice notes as raw audio). No voice calls.
 
 > ⚠️ **Google Meet voice — beta limitation.** Real-time audio capture on Meet relies on Google's Meet Media API, currently in [Developer Preview](https://developers.google.com/workspace/meet/media-api/guides/get-started). Every meeting participant must be individually enrolled — if anyone isn't, audio capture fails. Calendar integration and in-meeting chat work normally for everyone. For production voice use cases, prefer **Teams**, **Discord**, **Nextcloud Talk**, or **SIP**.
 
@@ -156,7 +163,8 @@ mcp.chamade.io                       (hosted by Chamade)
 Chamade API                           (chamade.io)
   │
   ▼
-Maquisard bridge                      (handles audio, STT/TTS)
+Maquisard bridge                      (transports audio; forwards to your
+                                       STT/TTS provider when BYOK preset set)
   │
   ▼
 Discord / Teams / Meet / …

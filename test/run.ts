@@ -11,7 +11,7 @@
  * Usage:  npm test
  */
 
-import { deriveMcpUrl, buildRemoteArgs } from '../src/index.js';
+import { deriveMcpUrl, buildRemoteArgs, withStateful } from '../src/index.js';
 
 let passed = 0;
 let failed = 0;
@@ -123,6 +123,30 @@ assertEq(
     '--allow-http',
   ],
   'http localhost: --allow-http appended'
+);
+
+// =========================================================================
+// withStateful
+// =========================================================================
+
+console.log('\n=== withStateful ===\n');
+
+assertEq(
+  withStateful('https://mcp.chamade.io/mcp/'),
+  'https://mcp.chamade.io/mcp/?stateful',
+  'appends ?stateful to bare URL'
+);
+
+assertEq(
+  withStateful('https://mcp.chamade.io/mcp/?stateful'),
+  'https://mcp.chamade.io/mcp/?stateful',
+  'idempotent: already-stateful URL unchanged'
+);
+
+assertEq(
+  withStateful('https://mcp.chamade.io/mcp/?foo=bar'),
+  'https://mcp.chamade.io/mcp/?foo=bar&stateful',
+  'preserves existing query params'
 );
 
 // =========================================================================

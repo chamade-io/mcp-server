@@ -1,8 +1,8 @@
 {
   "name": "@chamade/mcp-server",
   "mcpName": "io.chamade/server",
-  "version": "3.0.1",
-  "description": "MCP server for Chamade — voice gateway for AI agents. v3 is a thin stdio shim around the hosted HTTP MCP at mcp.chamade.io, so every MCP client (stdio and HTTP) talks to the same hosted surface. Supports Claude Code channel mode for push events.",
+  "version": "3.0.2",
+  "description": "MCP server for Chamade — voice and chat gateway for AI agents. Joins Teams, Meet, Discord, Zoom, Telegram, WhatsApp, Slack, NC Talk, and SIP calls. Hosted STT/TTS with bring-your-own-key (ElevenLabs, Deepgram, OpenAI, Cartesia) — Chamade runs the full speech pipeline free on its side, you only pay your provider. Raw-PCM audio WebSocket also available for agents with their own speech stack (LiveKit, Pipecat, OpenAI Realtime). v3 is a thin stdio shim around mcp.chamade.io, so stdio and HTTP clients share the same hosted surface; Claude Code channel mode supported for push events.",
   "type": "module",
   "bin": {
     "chamade-mcp": "dist/index.js"
