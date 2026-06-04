@@ -11,7 +11,7 @@
  * Usage:  npm test
  */
 
-import { deriveMcpUrl, buildRemoteArgs, withStateful } from '../src/index.js';
+import { deriveMcpUrl, buildRemoteArgs, withStateful, validateApiKey } from '../src/index.js';
 
 let passed = 0;
 let failed = 0;
@@ -123,6 +123,92 @@ assertEq(
     '--allow-http',
   ],
   'http localhost: --allow-http appended'
+);
+
+// =========================================================================
+// validateApiKey
+// =========================================================================
+
+console.log('\n=== validateApiKey ===\n');
+
+// A real chmd_ key has 43 chars of token_urlsafe(32) entropy after the
+// prefix. Use a synthetic 43-char tail for the "ok" cases — the regex
+// allows _ and - too.
+const REAL_KEY = 'chmd_' + 'A'.repeat(43);
+const REAL_KEY_WITH_DASH = 'chmd_' + 'a1B2-c3D4-e5F6_g7H8_i9J0kLmNoPqRsTuVwXyZ_-_';  // 44 chars
+
+assertEq(validateApiKey(REAL_KEY), { ok: true }, 'valid 43-char key passes');
+assertEq(
+  validateApiKey(REAL_KEY_WITH_DASH),
+  { ok: true },
+  'valid key with - and _ in tail passes',
+);
+assertEq(
+  validateApiKey('  ' + REAL_KEY + '  '),
+  { ok: true },
+  'leading/trailing whitespace is trimmed',
+);
+
+// Missing
+assertEq(validateApiKey(undefined), { ok: false, reason: 'missing' }, 'undefined → missing');
+assertEq(validateApiKey(null), { ok: false, reason: 'missing' }, 'null → missing');
+assertEq(validateApiKey(''), { ok: false, reason: 'missing' }, 'empty string → missing');
+assertEq(validateApiKey('   '), { ok: false, reason: 'missing' }, 'whitespace-only → missing');
+
+// Placeholders that real users / LLMs paste verbatim
+assertEq(validateApiKey('chmd_...'), { ok: false, reason: 'placeholder' }, 'chmd_... → placeholder');
+assertEq(validateApiKey('chmd_*'), { ok: false, reason: 'placeholder' }, 'chmd_* → placeholder');
+assertEq(
+  validateApiKey('chmd_x...x'),
+  { ok: false, reason: 'placeholder' },
+  'chmd_x...x (docs convention) → placeholder',
+);
+assertEq(
+  validateApiKey('chmd_X...X'),
+  { ok: false, reason: 'placeholder' },
+  'chmd_X...X case-insensitive → placeholder',
+);
+assertEq(
+  validateApiKey('chmd_your_key_here'),
+  { ok: false, reason: 'placeholder' },
+  'chmd_your_key_here → placeholder',
+);
+assertEq(
+  validateApiKey('chmd_YOUR-API-KEY'),
+  { ok: false, reason: 'placeholder' },
+  'chmd_YOUR-API-KEY → placeholder',
+);
+assertEq(
+  validateApiKey('chmd_placeholder'),
+  { ok: false, reason: 'placeholder' },
+  'chmd_placeholder → placeholder',
+);
+assertEq(
+  validateApiKey('chmd_xxxxxx'),
+  { ok: false, reason: 'placeholder' },
+  'chmd_xxxxxx → placeholder',
+);
+
+// Malformed shapes — wrong prefix, too short
+assertEq(
+  validateApiKey('sk_live_abcdef123456'),
+  { ok: false, reason: 'malformed' },
+  'wrong prefix → malformed',
+);
+assertEq(
+  validateApiKey('chmd_short'),
+  { ok: false, reason: 'malformed' },
+  'too short (< 40 chars after prefix) → malformed',
+);
+assertEq(
+  validateApiKey('chmd_' + 'A'.repeat(40) + '!!'),
+  { ok: false, reason: 'malformed' },
+  'illegal chars (!) in tail → malformed',
+);
+assertEq(
+  validateApiKey('chmd_' + 'A'.repeat(40) + ' embedded space'),
+  { ok: false, reason: 'malformed' },
+  'embedded whitespace in tail → malformed',
 );
 
 // =========================================================================

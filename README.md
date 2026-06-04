@@ -14,14 +14,24 @@ File attachments work out of the box on DMs and meeting chat for Discord, Telegr
 
 Chamade is currently in early access: free, no subscription, no quota.
 
-## v3: hosted MCP + thin stdio shim
+## v4: hosted MCP + thin stdio shim
 
 **The Chamade MCP server is now hosted at `https://mcp.chamade.io/mcp/` and speaks the Streamable HTTP transport.** That's the single source of truth — every tool, every resource, every push event lives there.
 
 - If your MCP client supports **Streamable HTTP** (Claude Desktop recent, Claude Code, Cursor, Windsurf, …), configure it directly against the hosted endpoint. You don't need this npm package.
 - If your MCP client is **stdio-only**, install this package. Since v3 it's a ~160-line wrapper that spawns `mcp-remote` under the hood to bridge stdio to the hosted HTTP endpoint. Same tools, same push events, same latency. Zero drift because there is no parallel stdio implementation.
 
-Earlier versions of this package (v2.x and below) shipped a full native stdio server that implemented the 13 tools locally in TypeScript against Chamade's REST API. v3 replaces that with a shim — please upgrade to avoid maintaining two surfaces that slowly diverge.
+### What changed in v4
+
+v4 is a server-side wire-shape change picked up automatically by the shim. Headline items, full detail in [docs/AGENTS.md](https://chamade.io/docs/agents):
+
+- **Channels are now Agents.** Per-bearer scoping is unchanged; the noun is `agent` everywhere on the wire and in tool descriptions.
+- **`account_id` is the canonical join key.** Used identically in `chamade_dm_chat`, `chamade_call_join`, event payloads, and reply XML tag attributes.
+- **Event payload v2.** `data` carries `account_id` + `from` + `from_name` (sender_* fields removed) and a pre-stuffed `agent_context.{accounts, active_calls}` snapshot so the agent always knows what it's on without an extra round-trip.
+- **Explicit-target XML tags.** Reply XML can now address conversations / calls outside the current reply context (`<dm platform=…>`, `<call_say call_id=…>`, …) for cross-target initiation.
+- **Auto-MCP attachment.** Providers with native MCP-as-tool support (OpenAI Responses, Anthropic Managed Agents, Foundry) receive the Chamade MCP server pre-injected with a per-agent bearer.
+
+Earlier versions of this package (v2.x and below) shipped a full native stdio server that implemented the 13 tools locally in TypeScript against Chamade's REST API. v3+ replaces that with a shim — please upgrade to avoid maintaining two surfaces that slowly diverge.
 
 ## Quick start
 
@@ -61,7 +71,7 @@ For stdio-only clients:
 }
 ```
 
-Get an API key at https://chamade.io/dashboard.
+**`CHAMADE_API_KEY` is required.** Get a real one at https://chamade.io/dashboard → API keys and paste the full `chmd_…` value (≥ 40 chars after the prefix). If the env var is missing, empty, or still contains a placeholder like `chmd_...`, the shim refuses to start instead of silently falling back to OAuth — that fallback path loops on refresh-and-revoke and is not a viable auth method for this server.
 
 ## Configuration
 
@@ -132,7 +142,7 @@ Only the stdio shim uses these. Direct HTTP config has everything in JSON.
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `CHAMADE_API_KEY` | Yes | — | API key (`chmd_*`) from chamade.io/dashboard |
+| `CHAMADE_API_KEY` | **Yes** | — | API key (`chmd_*`, ≥ 40 chars of entropy) from chamade.io/dashboard. The shim validates the shape at startup and exits 1 on placeholders or missing values; **there is no OAuth fallback.** |
 | `CHAMADE_URL` | No | `https://chamade.io` | Chamade instance URL. The shim derives the MCP endpoint automatically: `https://chamade.io` → `https://mcp.chamade.io/mcp/`, `https://dev.chamade.io` → `https://mcp.dev.chamade.io/mcp/`. |
 | `CHAMADE_MCP_URL` | No | — | Explicit MCP endpoint override. Skip unless you're running a custom proxy. |
 
@@ -199,7 +209,8 @@ The shim itself is tiny (see `src/index.ts`). Full MCP tool behavior is tested i
 ## Documentation
 
 - [MCP server docs](https://chamade.io/docs/mcp) — setup for every major client
-- [Channel mode docs](https://chamade.io/docs/channels) — how push events work
+- [Push mode docs](https://chamade.io/docs/push) — how real-time push events work (stateful sessions)
+- [Agents](https://chamade.io/docs/agents) — bearer × platform scoping (one agent per key / OAuth client)
 - [Full API reference](https://chamade.io/llms-full.txt) — every tool, every endpoint, LLM-formatted
 - [Setup guide](https://chamade.io/llms-setup.txt) — step-by-step onboarding for agents
 

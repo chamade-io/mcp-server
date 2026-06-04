@@ -1,27 +1,31 @@
 #!/usr/bin/env node
 /**
- * @chamade/mcp-server v3 — thin stdio → HTTP shim
+ * @chamade/mcp-server v4 — thin stdio → HTTP shim
  *
- * Chamade's MCP server is now hosted at https://mcp.chamade.io/mcp/
- * (Streamable HTTP). This package is a backwards-compat shim: it reads
- * the same env vars as v2.x (CHAMADE_URL, CHAMADE_API_KEY) and spawns
+ * Chamade's MCP server is hosted at https://mcp.chamade.io/mcp/
+ * (Streamable HTTP). This package is a stdio shim that spawns
  * `mcp-remote` under the hood to bridge a local stdio MCP client
  * (Claude Desktop, Claude Code, Cursor, Windsurf, …) to the hosted
  * HTTP endpoint.
  *
- * Why a shim instead of updating v2's native stdio implementation in
- * place: the hosted HTTP MCP is now the single source of truth. Every
- * tool, every resource, every push event lives there. Keeping a second
- * stdio implementation in parallel would immediately drift — so v3
- * erases the native stdio server entirely and forwards.
+ * Why a shim instead of a native stdio server: the hosted HTTP MCP
+ * is the single source of truth. Every tool, every resource, every
+ * push event lives there. Keeping a parallel stdio implementation
+ * would immediately drift, so the shim simply forwards.
  *
- * Config contract (unchanged from v2.x so existing .mcp.json files
- * keep working with no modification beyond a version bump):
+ * v4 picks up the channels → agents wire rename + event payload v2
+ * + explicit-target XML tags + auto-MCP attachment automatically:
+ * the shim doesn't touch the wire content, the hosted server emits
+ * the new shapes. See the parent repo's docs/AGENTS.md for full
+ * details.
+ *
+ * Config contract (unchanged so existing .mcp.json files keep
+ * working with no modification beyond a version bump):
  *
  *   {
  *     "chamade": {
  *       "command": "npx",
- *       "args": ["-y", "@chamade/mcp-server@3"],
+ *       "args": ["-y", "@chamade/mcp-server@4"],
  *       "env": {
  *         "CHAMADE_API_KEY": "chmd_...",
  *         "CHAMADE_URL": "https://chamade.io"        // optional
@@ -30,10 +34,9 @@
  *   }
  *
  * The legacy `--channel` CLI flag is silently accepted for v2.x
- * compat; channel mode is always on in v3 because the HTTP server
- * declares the `experimental.claude/channel` capability and Claude
- * Code clients pick it up automatically during the initialize
- * handshake.
+ * compat; push mode is always on because the HTTP server declares
+ * the `experimental.claude/channel` capability and Claude Code
+ * clients pick it up automatically during the initialize handshake.
  */
 
 import { spawn } from 'node:child_process';
@@ -96,6 +99,79 @@ export function withStateful(mcpUrl: string): string {
 }
 
 /**
+ * Validate CHAMADE_API_KEY. Returns { ok: true } on a real key,
+ * { ok: false, reason } on anything that looks like an unfilled
+ * placeholder or a missing key.
+ *
+ * Without a valid key, mcp-remote silently falls back to OAuth via
+ * Dynamic Client Registration — the shim would appear to start, then
+ * loop on refresh-and-revoke against an endpoint that never honored
+ * its registration (one real user hit 2168 retries before giving up).
+ * Fail-fast at the shim layer so the misconfig is obvious.
+ *
+ * Real keys are `chmd_` + secrets.token_urlsafe(32), which produces 43
+ * characters in the [A-Za-z0-9_-] alphabet. We require ≥ 40 of those
+ * characters after the prefix to leave headroom for any future bump.
+ */
+export type ApiKeyValidation =
+  | { ok: true }
+  | { ok: false; reason: 'missing' | 'placeholder' | 'malformed' };
+
+const REAL_KEY_RE = /^chmd_[A-Za-z0-9_-]{40,}$/;
+
+// Common placeholder shapes copy-pasted from docs/READMEs/example configs
+// by users (and LLMs) who forget to substitute their actual key. Matched
+// case-insensitively after the `chmd_` prefix.
+const PLACEHOLDER_TAILS = [
+  '...',          // chmd_...
+  '*',            // chmd_*
+  'your_key',     // chmd_your_key, chmd_your_key_here
+  'your-key',
+  'your_api_key',
+  'your-api-key',
+  'yourkey',
+  'yourapikey',
+  'placeholder',
+  'example',
+  'changeme',
+  'todo',
+  'tbd',
+  'xxx',
+  'fixme',
+  'fill_me_in',
+];
+
+export function validateApiKey(rawKey: string | undefined | null): ApiKeyValidation {
+  const key = (rawKey ?? '').trim();
+  if (!key) return { ok: false, reason: 'missing' };
+
+  if (!key.startsWith('chmd_')) return { ok: false, reason: 'malformed' };
+
+  const tail = key.slice('chmd_'.length).toLowerCase();
+  // Reject obvious placeholder patterns. "X...X", "X____X", etc — anything
+  // that's mostly a repeated marker char rather than entropy.
+  if (
+    /^x+$/.test(tail) ||                          // chmd_xxxxx
+    /^x[\.\-_]*\.{2,}[\.\-_]*x$/.test(tail) ||    // chmd_x...x (the canonical doc placeholder)
+    /^[\.\-_]{3,}$/.test(tail)                     // chmd_---, chmd_..., chmd____
+  ) {
+    return { ok: false, reason: 'placeholder' };
+  }
+  for (const needle of PLACEHOLDER_TAILS) {
+    if (tail === needle) return { ok: false, reason: 'placeholder' };
+    if (tail.startsWith(needle + '_') || tail.startsWith(needle + '-')) {
+      return { ok: false, reason: 'placeholder' };
+    }
+    if (tail.endsWith('_' + needle) || tail.endsWith('-' + needle)) {
+      return { ok: false, reason: 'placeholder' };
+    }
+  }
+
+  if (!REAL_KEY_RE.test(key)) return { ok: false, reason: 'malformed' };
+  return { ok: true };
+}
+
+/**
  * Build the mcp-remote CLI argv from a resolved MCP URL + bearer token.
  * Pure function — no side effects, unit-testable.
  */
@@ -116,14 +192,52 @@ export function buildRemoteArgs(mcpUrl: string, apiKey: string): string[] {
 // ---------------------------------------------------------------------------
 
 function main(): void {
+  const rawArgs = process.argv.slice(2);
+
+  // --e2ee-local short-circuits the whole mcp-remote pipeline and serves
+  // a local stdio MCP server with just the E2EE tools. The main Chamade
+  // server stays on the hosted HTTP endpoint (start it as a separate
+  // MCP entry in .mcp.json). Keys never leave the host, so hosting these
+  // tools on mcp.chamade.io is a non-starter — docs/E2EE.md §1.
+  if (rawArgs.includes('--e2ee-local')) {
+    // Lazy import: don't pay the libsodium WASM load on the normal path.
+    import('./e2ee/server.js').then((m) => m.runE2eeServer()).catch((e) => {
+      console.error(`[chamade-mcp] e2ee server failed to start: ${e?.stack || e}`);
+      process.exit(1);
+    });
+    return;
+  }
+
   const CHAMADE_URL = (process.env.CHAMADE_URL || 'https://chamade.io').replace(/\/$/, '');
   const API_KEY = process.env.CHAMADE_API_KEY || '';
   const MCP_URL_OVERRIDE = process.env.CHAMADE_MCP_URL || '';
 
-  if (!API_KEY) {
+  const keyCheck = validateApiKey(API_KEY);
+  if (!keyCheck.ok) {
+    // Echo enough about the parsed value to debug copy-paste mistakes
+    // (truncated env, wrong env var, placeholder forgotten) without
+    // leaking a real key into logs. Length is the most useful single
+    // datapoint when the value is empty or truncated.
+    const trimmed = (API_KEY ?? '').trim();
+    const safePrefix = trimmed
+      ? `${trimmed.slice(0, 9)}…  (length=${trimmed.length})`
+      : '<empty>';
+    let why: string;
+    switch (keyCheck.reason) {
+      case 'missing':
+        why = 'CHAMADE_API_KEY is missing or empty.';
+        break;
+      case 'placeholder':
+        why = `CHAMADE_API_KEY looks like an unfilled placeholder: ${safePrefix}`;
+        break;
+      case 'malformed':
+        why = `CHAMADE_API_KEY does not match the expected chmd_… shape: ${safePrefix}`;
+        break;
+    }
     console.error(
-      '[chamade-mcp] CHAMADE_API_KEY is required.\n' +
-      '[chamade-mcp] Get one at https://chamade.io/dashboard'
+      `[chamade-mcp] ${why}\n` +
+      `[chamade-mcp] Generate a real one at https://chamade.io/dashboard → API keys\n` +
+      `[chamade-mcp] (refusing to fall back to OAuth — mcp-remote loops indefinitely on that path)`
     );
     process.exit(1);
   }
@@ -134,9 +248,10 @@ function main(): void {
   // back to stateless per-request transport which is restart-proof
   // but push-less. Legacy `--channel` alias kept for v2.x compat —
   // same semantic on the wire.
-  const rawArgs = process.argv.slice(2);
   const wantsStateful = rawArgs.includes('--stateful') || rawArgs.includes('--channel');
-  const unknownArgs = rawArgs.filter(a => a !== '--stateful' && a !== '--channel');
+  const unknownArgs = rawArgs.filter(
+    a => a !== '--stateful' && a !== '--channel' && a !== '--e2ee-local'
+  );
   if (unknownArgs.length > 0) {
     console.error(
       `[chamade-mcp] ignoring unexpected CLI args: ${unknownArgs.join(' ')}`
