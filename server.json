@@ -1,0 +1,18 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.chamade/server",
+  "title": "Chamade",
+  "description": "Your AI agent in chats, meetings and calls. Chamade hears and speaks for it.",
+  "version": "6.0.0",
+  "websiteUrl": "https://chamade.io",
+  "repository": {
+    "url": "https://github.com/chamade-io/mcp-server",
+    "source": "github"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://chamade.io/mcp"
+    }
+  ]
+}
